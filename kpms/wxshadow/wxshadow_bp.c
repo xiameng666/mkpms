@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * W^X Shadow Memory KPM Module - Breakpoint Operations
+ * W^X Shadow Memory KPM Module - Patch Operations
  *
- * Set/delete breakpoints, set register modifications, prctl hook.
+ * Shadow page patch management, prctl hook.
  *
  * Copyright (C) 2024
  */
@@ -166,10 +166,7 @@ static int prepare_existing_shadow_page(struct wxshadow_page *page_info,
 
         spin_lock(&global_lock);
         dead = page_info->dead;
-        busy = page_info->release_pending ||
-               page_info->logical_release_pending ||
-               page_info->brk_in_flight > 0 ||
-               page_info->state == WX_STATE_STEPPING;
+        busy = page_info->logical_release_pending;
         needs_activation = !dead &&
                            page_info->state != WX_STATE_SHADOW_X;
         needs_refresh = !dead &&
@@ -190,7 +187,7 @@ static int prepare_existing_shadow_page(struct wxshadow_page *page_info,
         cpu_relax();
     }
 
-    pr_err("wxshadow: [%s] page %lx busy with in-flight step/release\n",
+    pr_err("wxshadow: [%s] page %lx busy with in-flight release\n",
            op, page_addr);
     return -16;  /* EBUSY */
 }
@@ -210,8 +207,7 @@ static int refresh_dormant_shadow_page(struct wxshadow_page *page_info,
     wxshadow_page_pte_lock(page_info);
 
     spin_lock(&global_lock);
-    if (page_info->dead || page_info->release_pending ||
-        page_info->logical_release_pending ||
+    if (page_info->dead || page_info->logical_release_pending ||
         page_info->state != WX_STATE_DORMANT ||
         !page_info->shadow_page) {
         spin_unlock(&global_lock);
@@ -407,43 +403,6 @@ static u64 next_mod_serial_locked(struct wxshadow_page *page_info)
     return page_info->next_mod_serial;
 }
 
-static int ensure_bp_slot(struct wxshadow_page *page_info, unsigned long addr)
-{
-    int i;
-    int free_idx = -1;
-
-    spin_lock(&global_lock);
-    for (i = 0; i < page_info->nr_bps; i++) {
-        if (page_info->bps[i].addr == addr) {
-            if (!page_info->bps[i].active) {
-                memset(&page_info->bps[i], 0, sizeof(page_info->bps[i]));
-                page_info->bps[i].addr = addr;
-            }
-            page_info->bps[i].active = true;
-            page_info->bps[i].serial = next_mod_serial_locked(page_info);
-            spin_unlock(&global_lock);
-            return i;
-        }
-        if (free_idx < 0 && !page_info->bps[i].active)
-            free_idx = i;
-    }
-
-    if (free_idx < 0) {
-        if (page_info->nr_bps >= WXSHADOW_MAX_BPS_PER_PAGE) {
-            spin_unlock(&global_lock);
-            return -28;  /* ENOSPC */
-        }
-        free_idx = page_info->nr_bps++;
-    }
-
-    memset(&page_info->bps[free_idx], 0, sizeof(page_info->bps[free_idx]));
-    page_info->bps[free_idx].addr = addr;
-    page_info->bps[free_idx].active = true;
-    page_info->bps[free_idx].serial = next_mod_serial_locked(page_info);
-    spin_unlock(&global_lock);
-    return free_idx;
-}
-
 enum wxshadow_shadow_flush_mode {
     WXSHADOW_SHADOW_FLUSH_CACHELINE = 0,
     WXSHADOW_SHADOW_FLUSH_PAGE,
@@ -564,14 +523,13 @@ struct shadow_apply_op {
     unsigned long offset;
     unsigned long len;
     const void *data;
-    bool is_bp;
 };
 
 static int wxshadow_rebuild_shadow_range(struct wxshadow_page *page_info,
                                          unsigned long offset,
                                          unsigned long len)
 {
-    struct shadow_apply_op ops[WXSHADOW_MAX_ACTIVE_MODS_PER_PAGE];
+    struct shadow_apply_op ops[WXSHADOW_MAX_PATCHES_PER_PAGE];
     unsigned long original_pfn;
     unsigned long shadow_vaddr;
     unsigned long page_addr;
@@ -614,28 +572,6 @@ static int wxshadow_rebuild_shadow_range(struct wxshadow_page *page_info,
         ops[nr_ops].offset = patch->offset;
         ops[nr_ops].len = patch->len;
         ops[nr_ops].data = patch->data;
-        ops[nr_ops].is_bp = false;
-        nr_ops++;
-    }
-
-    for (i = 0; i < page_info->nr_bps; i++) {
-        struct wxshadow_bp *bp = &page_info->bps[i];
-        unsigned long bp_offset;
-        unsigned long bp_end;
-
-        if (!bp->active)
-            continue;
-
-        bp_offset = bp->addr & ~PAGE_MASK;
-        bp_end = bp_offset + AARCH64_INSN_SIZE;
-        if (bp_offset >= range_end || bp_end <= offset)
-            continue;
-
-        ops[nr_ops].serial = bp->serial;
-        ops[nr_ops].offset = bp_offset;
-        ops[nr_ops].len = AARCH64_INSN_SIZE;
-        ops[nr_ops].data = NULL;
-        ops[nr_ops].is_bp = true;
         nr_ops++;
     }
     spin_unlock(&global_lock);
@@ -659,7 +595,6 @@ static int wxshadow_rebuild_shadow_range(struct wxshadow_page *page_info,
         unsigned long apply_start = ops[i].offset;
         unsigned long apply_end = ops[i].offset + ops[i].len;
         const char *src;
-        u32 brk_insn = WXSHADOW_BRK_INSN;
 
         if (apply_start < offset)
             apply_start = offset;
@@ -668,12 +603,7 @@ static int wxshadow_rebuild_shadow_range(struct wxshadow_page *page_info,
         if (apply_start >= apply_end)
             continue;
 
-        if (ops[i].is_bp) {
-            src = (const char *)&brk_insn;
-        } else {
-            src = (const char *)ops[i].data;
-        }
-
+        src = (const char *)ops[i].data;
         memcpy((void *)(shadow_vaddr + apply_start),
                src + (apply_start - ops[i].offset),
                apply_end - apply_start);
@@ -688,10 +618,6 @@ static bool wxshadow_page_has_active_mods_locked(struct wxshadow_page *page_info
 {
     int i;
 
-    for (i = 0; i < page_info->nr_bps; i++) {
-        if (page_info->bps[i].active)
-            return true;
-    }
     for (i = 0; i < page_info->nr_patches; i++) {
         if (page_info->patches[i].active)
             return true;
@@ -713,45 +639,14 @@ static void wxshadow_clear_logical_release_pending(struct wxshadow_page *page_in
     spin_unlock(&global_lock);
 }
 
-#define WXSHADOW_RELEASE_MATCH_BP    (1U << 0)
-#define WXSHADOW_RELEASE_MATCH_PATCH (1U << 1)
-
-static int wxshadow_wait_for_release_brk_handlers(struct wxshadow_page *page_info,
-                                                  const char *reason)
-{
-    int i;
-
-    if (!page_info)
-        return -22;
-
-    for (i = 0; i < WXSHADOW_RELEASE_WAIT_LOOPS; i++) {
-        bool done;
-
-        spin_lock(&global_lock);
-        done = page_info->dead || page_info->brk_in_flight == 0;
-        spin_unlock(&global_lock);
-
-        if (done)
-            return 0;
-
-        cpu_relax();
-    }
-
-    pr_warn("wxshadow: [%s] timeout waiting for in-flight BRK handlers at addr=%lx\n",
-            reason, page_info->page_addr);
-    return -16;
-}
-
 static int wxshadow_release_mod_at_addr(struct wxshadow_page *page_info,
                                         unsigned long addr,
-                                        unsigned int match_flags,
                                         const char *reason)
 {
     void *free_patch_data[WXSHADOW_MAX_PATCHES_PER_PAGE];
     unsigned long offset = addr & ~PAGE_MASK;
     unsigned long range_start = PAGE_SIZE;
     unsigned long range_end = 0;
-    bool wait_brk_handlers = false;
     bool matched = false;
     bool has_remaining;
     int nr_free = 0;
@@ -770,73 +665,31 @@ retry:
         wxshadow_page_pte_unlock(page_info);
         return -ENODATA;
     }
-    wait_brk_handlers = page_info->brk_in_flight > 0;
-    if (page_info->release_pending || page_info->state == WX_STATE_STEPPING ||
-        wait_brk_handlers || page_info->logical_release_pending) {
-        spin_unlock(&global_lock);
-        wxshadow_page_pte_unlock(page_info);
-        if (wait_brk_handlers) {
-            ret = wxshadow_wait_for_release_brk_handlers(page_info, reason);
-            if (ret < 0)
-                return ret;
-        } else {
-            cpu_relax();
-        }
-        goto retry;
-    }
-    page_info->logical_release_pending = true;
-    if (page_info->dead || !page_info->shadow_page) {
-        spin_unlock(&global_lock);
-        wxshadow_page_pte_unlock(page_info);
-        return -ENODATA;
-    }
-    if (page_info->release_pending || page_info->state == WX_STATE_STEPPING ||
-        page_info->brk_in_flight > 0) {
-        wxshadow_clear_logical_release_pending_locked(page_info);
+    if (page_info->logical_release_pending) {
         spin_unlock(&global_lock);
         wxshadow_page_pte_unlock(page_info);
         cpu_relax();
         goto retry;
     }
+    page_info->logical_release_pending = true;
 
-    if (match_flags & WXSHADOW_RELEASE_MATCH_BP) {
-        for (i = 0; i < page_info->nr_bps; i++) {
-            struct wxshadow_bp *bp = &page_info->bps[i];
+    for (i = 0; i < page_info->nr_patches; i++) {
+        struct wxshadow_patch *patch = &page_info->patches[i];
 
-            if (!bp->active || bp->addr != addr)
-                continue;
+        if (!patch->active || patch->offset != offset)
+            continue;
 
-            bp->active = false;
-            bp->serial = 0;
-            memset(bp->reg_mods, 0, sizeof(bp->reg_mods));
-            bp->nr_reg_mods = 0;
-            if (range_start > offset)
-                range_start = offset;
-            if (range_end < offset + AARCH64_INSN_SIZE)
-                range_end = offset + AARCH64_INSN_SIZE;
-            matched = true;
-        }
-    }
-
-    if (match_flags & WXSHADOW_RELEASE_MATCH_PATCH) {
-        for (i = 0; i < page_info->nr_patches; i++) {
-            struct wxshadow_patch *patch = &page_info->patches[i];
-
-            if (!patch->active || patch->offset != offset)
-                continue;
-
-            if (patch->data)
-                free_patch_data[nr_free++] = patch->data;
-            if (range_start > patch->offset)
-                range_start = patch->offset;
-            if (range_end < patch->offset + patch->len)
-                range_end = patch->offset + patch->len;
-            patch->active = false;
-            patch->serial = 0;
-            patch->len = 0;
-            patch->data = NULL;
-            matched = true;
-        }
+        if (patch->data)
+            free_patch_data[nr_free++] = patch->data;
+        if (range_start > patch->offset)
+            range_start = patch->offset;
+        if (range_end < patch->offset + patch->len)
+            range_end = patch->offset + patch->len;
+        patch->active = false;
+        patch->serial = 0;
+        patch->len = 0;
+        patch->data = NULL;
+        matched = true;
     }
 
     has_remaining = wxshadow_page_has_active_mods_locked(page_info);
@@ -864,8 +717,6 @@ retry:
         kfunc_kfree(free_patch_data[i]);
 
     if (ret < 0) {
-        /* Rebuild failed after metadata changed; retire the page instead of
-         * leaving a stale shadow mapping visible to future execution. */
         (void)wxshadow_teardown_page(page_info, reason);
         return ret;
     }
@@ -879,122 +730,7 @@ retry:
     return 0;
 }
 
-/* ========== Set breakpoint ========== */
-
-int wxshadow_do_set_bp(void *mm, unsigned long addr)
-{
-    struct wxshadow_write_ctx ctx;
-    unsigned long offset = addr & ~PAGE_MASK;
-    int ret;
-    int bp_idx;
-
-    pr_info("wxshadow: [set_bp] addr=%lx\n", addr);
-
-    ret = wxshadow_acquire_write_ctx(mm, addr, "set_bp", &ctx);
-    if (ret < 0)
-        return ret;
-
-    bp_idx = ensure_bp_slot(ctx.page_info, addr);
-    if (bp_idx < 0) {
-        pr_err("wxshadow: [set_bp] too many breakpoints on page %lx\n",
-               ctx.page_addr);
-        wxshadow_abort_write_ctx(&ctx);
-        return bp_idx;
-    }
-
-    if (!ctx.is_new) {
-        ret = write_shadow_u32(ctx.page_info, ctx.page_addr, offset,
-                               WXSHADOW_BRK_INSN,
-                               WXSHADOW_SHADOW_FLUSH_CACHELINE, true);
-        if (ret < 0)
-            goto out_abort;
-        wxshadow_mark_bp_dirty(ctx.page_info, offset);
-        ret = wxshadow_activate_write_ctx(&ctx, false);
-        if (ret < 0)
-            goto out_abort;
-        pr_info("wxshadow: bp at %lx (existing page)\n", addr);
-        wxshadow_put_write_ctx(&ctx);
-        return 0;
-    }
-
-    /* Copy original to shadow and write BRK */
-    ret = wxshadow_prepare_new_write_ctx(&ctx);
-    if (ret < 0)
-        goto out_abort;
-    ret = write_shadow_u32(ctx.page_info, ctx.page_addr, offset,
-                           WXSHADOW_BRK_INSN,
-                           WXSHADOW_SHADOW_FLUSH_PAGE, false);
-    if (ret < 0)
-        goto out_abort;
-    wxshadow_mark_bp_dirty(ctx.page_info, offset);
-
-    ret = wxshadow_activate_write_ctx(&ctx, true);
-    if (ret == 0) {
-        pr_info("wxshadow: bp at %lx orig_pfn=%lx shadow_pfn=%lx\n",
-                addr, ctx.page_info->pfn_original, ctx.page_info->pfn_shadow);
-        wxshadow_put_write_ctx(&ctx);
-    } else {
-        pr_err("wxshadow: [set_bp] switch failed\n");
-        goto out_abort;
-    }
-
-    return ret;
-
-out_abort:
-    wxshadow_abort_write_ctx(&ctx);
-    return ret;
-}
-
-/* ========== Set register modification ========== */
-
-int wxshadow_do_set_reg(void *mm, unsigned long addr,
-                        unsigned int reg_idx, unsigned long value)
-{
-    struct wxshadow_page *page_info;
-    struct wxshadow_bp *bp;
-    int i;
-
-    if (reg_idx > 31)
-        return -22;  /* EINVAL */
-
-    page_info = wxshadow_find_page(mm, addr);  /* caller ref */
-    if (!page_info)
-        return -2;  /* ENOENT */
-
-    bp = wxshadow_find_bp(page_info, addr);
-    if (!bp) {
-        wxshadow_page_put(page_info);
-        return -2;
-    }
-
-    /* Find existing or add new reg mod */
-    for (i = 0; i < bp->nr_reg_mods; i++) {
-        if (bp->reg_mods[i].reg_idx == reg_idx) {
-            bp->reg_mods[i].value = value;
-            bp->reg_mods[i].enabled = true;
-            pr_info("wxshadow: updated reg mod at %lx: x%d=%lx\n",
-                    addr, reg_idx, value);
-            wxshadow_page_put(page_info);
-            return 0;
-        }
-    }
-
-    if (bp->nr_reg_mods >= WXSHADOW_MAX_REG_MODS) {
-        wxshadow_page_put(page_info);
-        return -28;  /* ENOSPC */
-    }
-
-    i = bp->nr_reg_mods++;
-    bp->reg_mods[i].reg_idx = reg_idx;
-    bp->reg_mods[i].value = value;
-    bp->reg_mods[i].enabled = true;
-
-    pr_info("wxshadow: added reg mod at %lx: x%d=%lx\n", addr, reg_idx, value);
-    wxshadow_page_put(page_info);
-    return 0;
-}
-
-/* ========== User buffer read via PTE walk ========== */
+/* ========== Release: Release shadow page ========== */
 
 /*
  * Read data from a user-space buffer by walking the caller's page tables.
@@ -1126,8 +862,6 @@ int wxshadow_do_patch(void *mm, unsigned long addr, void __user *buf, unsigned l
     if (ret < 0)
         goto out_free_page;
 
-    ctx.page_info->nr_bps = 0;
-
     ret = wxshadow_activate_write_ctx(&ctx, true);
     if (ret == 0) {
         pr_info("wxshadow: [patch] new shadow %lx+%lx (%lu bytes) pfn %lx->%lx\n",
@@ -1166,71 +900,25 @@ int wxshadow_do_release(void *mm, unsigned long addr)
         return -ENODATA;
     }
 
-    ret = wxshadow_release_mod_at_addr(page_info, addr,
-                                       WXSHADOW_RELEASE_MATCH_BP |
-                                       WXSHADOW_RELEASE_MATCH_PATCH,
-                                       "user release");
-    wxshadow_page_put(page_info);
-    return ret;
-}
-
-/* ========== Delete breakpoint ========== */
-
-int wxshadow_do_del_bp(void *mm, unsigned long addr)
-{
-    struct wxshadow_page *page_info;
-    int ret;
-
-    page_info = wxshadow_find_page(mm, addr);  /* caller ref */
-    if (!page_info)
-        return -2;
-
-    pr_info("wxshadow: del bp at %lx\n", addr);
-    ret = wxshadow_release_mod_at_addr(page_info, addr,
-                                       WXSHADOW_RELEASE_MATCH_BP,
-                                       "last bp removed");
-    if (ret == -ENODATA)
-        ret = -2;
+    ret = wxshadow_release_mod_at_addr(page_info, addr, "user release");
     wxshadow_page_put(page_info);
     return ret;
 }
 
 /* ========== prctl hook ========== */
 
-/* Resolve pid to mm_struct. Returns mm with refcount held (caller must mmput). */
-static void *resolve_pid_to_mm(pid_t pid)
-{
-    void *mm;
-
-    if (pid == 0)
-        return kfunc_get_task_mm(current);
-
-    kfunc_rcu_read_lock();
-    {
-        void *task = wxfunc(find_task_by_vpid)(pid);
-        if (!task) {
-            kfunc_rcu_read_unlock();
-            return NULL;
-        }
-        mm = kfunc_get_task_mm(task);
-    }
-    kfunc_rcu_read_unlock();
-    return mm;
-}
-
 void prctl_before(hook_fargs4_t *args, void *udata)
 {
     int option = (int)syscall_argn(args, 0);
-    unsigned long arg2 = syscall_argn(args, 1);
-    unsigned long arg3 = syscall_argn(args, 2);
-    unsigned long arg4 = syscall_argn(args, 3);
-    unsigned long arg5 = syscall_argn(args, 4);
+    unsigned long arg2 = syscall_argn(args, 1);  /* page_addr */
+    unsigned long arg3 = syscall_argn(args, 2);  /* buf_ptr / len */
+    unsigned long arg4 = syscall_argn(args, 3);  /* len / offset_in_page */
+    unsigned long arg5 = syscall_argn(args, 4);  /* offset_in_page / 0 */
     void *mm;
     int ret;
-    pid_t pid;
 
-    /* Only track wxshadow prctl calls for in-flight counting */
-    if (option < PR_WXSHADOW_SET_BP || option > PR_WXSHADOW_RELEASE)
+    if (option != PR_WXSHADOW_PATCH && option != PR_WXSHADOW_RELEASE &&
+        option != PR_WXSHADOW_SET_TLB_MODE && option != PR_WXSHADOW_GET_TLB_MODE)
         return;
 
     WX_HANDLER_ENTER();
@@ -1240,34 +928,24 @@ void prctl_before(hook_fargs4_t *args, void *udata)
         try_scan_mm_context_id_offset();
 
     switch (option) {
-    case PR_WXSHADOW_SET_BP:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
+    case PR_WXSHADOW_PATCH:
+        /* args: page_addr, buf_ptr, len, offset_in_page */
+        mm = kfunc_get_task_mm(current);
         if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        ret = wxshadow_do_set_bp(mm, arg3);
+        ret = wxshadow_do_patch(mm, arg2 + arg5, (void __user *)arg3, arg4);
         kfunc_mmput(mm);
         args->ret = ret;
         args->skip_origin = 1;
         break;
 
-    case PR_WXSHADOW_SET_REG:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
+    case PR_WXSHADOW_RELEASE:
+        /* args: page_addr, len, offset_in_page, 0 */
+        mm = kfunc_get_task_mm(current);
         if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        ret = wxshadow_do_set_reg(mm, arg3, (unsigned int)arg4, arg5);
-        kfunc_mmput(mm);
-        args->ret = ret;
-        args->skip_origin = 1;
-        break;
-
-    case PR_WXSHADOW_DEL_BP:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
-        if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        if (arg3 == 0) {
-            ret = wxshadow_release_pages_for_mm(mm, "del_all_bp");
+        if (arg2 == 0) {
+            ret = wxshadow_release_pages_for_mm(mm, "release_all");
         } else {
-            ret = wxshadow_do_del_bp(mm, arg3);
+            ret = wxshadow_do_release(mm, arg2 + arg4);
         }
         kfunc_mmput(mm);
         args->ret = ret;
@@ -1290,30 +968,6 @@ void prctl_before(hook_fargs4_t *args, void *udata)
 
     case PR_WXSHADOW_GET_TLB_MODE:
         args->ret = tlb_flush_mode;
-        args->skip_origin = 1;
-        break;
-
-    case PR_WXSHADOW_PATCH:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
-        if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        ret = wxshadow_do_patch(mm, arg3, (void __user *)arg4, arg5);
-        kfunc_mmput(mm);
-        args->ret = ret;
-        args->skip_origin = 1;
-        break;
-
-    case PR_WXSHADOW_RELEASE:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
-        if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        if (arg3 == 0) {
-            ret = wxshadow_release_pages_for_mm(mm, "release_all");
-        } else {
-            ret = wxshadow_do_release(mm, arg3);
-        }
-        kfunc_mmput(mm);
-        args->ret = ret;
         args->skip_origin = 1;
         break;
 

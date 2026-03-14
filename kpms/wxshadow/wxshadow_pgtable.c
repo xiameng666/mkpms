@@ -484,20 +484,6 @@ static inline u64 wxshadow_build_hidden_original_pte(
     return entry;
 }
 
-static inline u64 wxshadow_build_stepping_original_pte(
-    struct wxshadow_page *page)
-{
-    u64 entry = wxshadow_get_original_pte_template(page);
-
-    if (!entry || !page || !page->pfn_original)
-        return 0;
-
-    entry = wxshadow_replace_pte_pfn(entry, page->pfn_original);
-    entry |= PTE_USER | PTE_RDONLY;
-    entry &= ~PTE_UXN;
-    return entry;
-}
-
 static int wxshadow_write_pte_raw(void *mm, void *vma, unsigned long addr,
                                   u64 *ptep, u64 pte, bool flush_tlb)
 {
@@ -566,7 +552,7 @@ int wxshadow_page_activate_shadow_locked(struct wxshadow_page *page, void *vma,
         return -1;
 
     spin_lock(&global_lock);
-    if (page->dead || page->release_pending ||
+    if (page->dead ||
         page->logical_release_pending || !page->pfn_shadow) {
         spin_unlock(&global_lock);
         return -2;
@@ -613,7 +599,7 @@ int wxshadow_page_enter_original(struct wxshadow_page *page, void *vma,
     wxshadow_page_pte_lock(page);
 
     spin_lock(&global_lock);
-    if (page->dead || page->release_pending ||
+    if (page->dead ||
         page->logical_release_pending ||
         page->state != WX_STATE_SHADOW_X ||
         !page->pfn_original) {
@@ -655,7 +641,7 @@ int wxshadow_page_resume_shadow(struct wxshadow_page *page, void *vma,
     wxshadow_page_pte_lock(page);
 
     spin_lock(&global_lock);
-    if (page->dead || page->release_pending ||
+    if (page->dead ||
         page->logical_release_pending ||
         page->state != WX_STATE_ORIGINAL ||
         !page->pfn_shadow) {
@@ -672,186 +658,6 @@ int wxshadow_page_resume_shadow(struct wxshadow_page *page, void *vma,
         spin_lock(&global_lock);
         if (!page->dead)
             page->state = WX_STATE_SHADOW_X;
-        spin_unlock(&global_lock);
-    }
-
-    wxshadow_page_pte_unlock(page);
-    return ret;
-}
-
-int wxshadow_page_begin_stepping(struct wxshadow_page *page, void *vma,
-                                 unsigned long addr, void *task)
-{
-    int ret;
-    u64 entry;
-
-    if (!page || !task)
-        return -1;
-
-    wxshadow_page_pte_lock(page);
-
-    spin_lock(&global_lock);
-    if (page->dead || page->release_pending ||
-        page->logical_release_pending ||
-        page->state != WX_STATE_SHADOW_X ||
-        !page->pfn_original) {
-        spin_unlock(&global_lock);
-        wxshadow_page_pte_unlock(page);
-        return page->dead || page->release_pending ||
-               page->logical_release_pending ? -16 : -2;
-    }
-    entry = wxshadow_build_stepping_original_pte(page);
-    page->state = WX_STATE_STEPPING;
-    page->stepping_task = task;
-    spin_unlock(&global_lock);
-
-    if (!entry) {
-        spin_lock(&global_lock);
-        if (!page->dead && page->state == WX_STATE_STEPPING &&
-            page->stepping_task == task) {
-            page->state = WX_STATE_SHADOW_X;
-            page->stepping_task = NULL;
-        }
-        spin_unlock(&global_lock);
-        wxshadow_page_pte_unlock(page);
-        return -2;
-    }
-
-    ret = wxshadow_page_write_pte_locked(page, vma_mm(vma), vma, addr,
-                                         get_user_pte(vma_mm(vma), addr, NULL),
-                                         entry, true);
-    if (ret == 0) {
-        wxshadow_flush_icache_page(addr);
-    } else {
-        spin_lock(&global_lock);
-        if (!page->dead && page->state == WX_STATE_STEPPING &&
-            page->stepping_task == task) {
-            page->state = WX_STATE_SHADOW_X;
-            page->stepping_task = NULL;
-        }
-        spin_unlock(&global_lock);
-    }
-
-    wxshadow_page_pte_unlock(page);
-    return ret;
-}
-
-int wxshadow_page_finish_stepping(struct wxshadow_page *page, void *vma,
-                                  unsigned long addr, void *task)
-{
-    int ret;
-    unsigned long shadow_pfn;
-    bool release_pending;
-    bool logical_release_pending;
-    bool was_in_list = false;
-    u64 original_entry;
-
-    if (!page || !task)
-        return -1;
-
-    wxshadow_page_pte_lock(page);
-
-    spin_lock(&global_lock);
-    if (page->dead || page->state != WX_STATE_STEPPING ||
-        page->stepping_task != task) {
-        spin_unlock(&global_lock);
-        wxshadow_page_pte_unlock(page);
-        return -2;
-    }
-    release_pending = page->release_pending;
-    logical_release_pending = page->logical_release_pending;
-    if (!release_pending && !page->pfn_shadow) {
-        spin_unlock(&global_lock);
-        wxshadow_page_pte_unlock(page);
-        return -2;
-    }
-
-    if (release_pending) {
-        spin_unlock(&global_lock);
-
-        original_entry = wxshadow_build_restore_original_pte(page);
-        if (!original_entry) {
-            wxshadow_page_pte_unlock(page);
-            return -2;
-        }
-
-        ret = wxshadow_page_write_pte_locked(page, vma_mm(vma), vma, addr,
-                                             get_user_pte(vma_mm(vma), addr,
-                                                          NULL),
-                                             original_entry, true);
-        if (ret == 0)
-            wxshadow_flush_icache_page(addr);
-
-        spin_lock(&global_lock);
-        if (ret == 0 && page->state == WX_STATE_STEPPING &&
-            page->stepping_task == task && page->release_pending) {
-            page->dead = true;
-            page->release_pending = false;
-            page->logical_release_pending = false;
-            page->state = WX_STATE_NONE;
-            page->stepping_task = NULL;
-            page->pfn_shadow = 0;
-            was_in_list = !list_empty(&page->list);
-            if (was_in_list)
-                list_del_init(&page->list);
-        } else if (ret == 0) {
-            ret = -2;
-        }
-        spin_unlock(&global_lock);
-
-        if (ret == 0 && was_in_list)
-            wxshadow_page_put(page);
-
-        wxshadow_page_pte_unlock(page);
-        return ret == 0 ? 1 : ret;
-    }
-
-    if (logical_release_pending) {
-        spin_unlock(&global_lock);
-
-        original_entry = wxshadow_build_restore_original_pte(page);
-        if (!original_entry) {
-            wxshadow_page_pte_unlock(page);
-            return -2;
-        }
-
-        ret = wxshadow_page_write_pte_locked(page, vma_mm(vma), vma, addr,
-                                             get_user_pte(vma_mm(vma), addr,
-                                                          NULL),
-                                             original_entry, true);
-        if (ret == 0)
-            wxshadow_flush_icache_page(addr);
-
-        spin_lock(&global_lock);
-        if (ret == 0 && page->state == WX_STATE_STEPPING &&
-            page->stepping_task == task && page->logical_release_pending &&
-            !page->dead) {
-            page->logical_release_pending = false;
-            page->state = WX_STATE_DORMANT;
-            page->stepping_task = NULL;
-        } else if (ret == 0) {
-            ret = -2;
-        }
-        spin_unlock(&global_lock);
-
-        wxshadow_page_pte_unlock(page);
-        return ret == 0 ? 1 : ret;
-    }
-
-    shadow_pfn = page->pfn_shadow;
-    spin_unlock(&global_lock);
-
-    ret = wxshadow_page_switch_mapping_locked(page, vma, addr, shadow_pfn, 0);
-    if (ret == 0) {
-        wxshadow_flush_icache_page(addr);
-        spin_lock(&global_lock);
-        if (page->state == WX_STATE_STEPPING &&
-            page->stepping_task == task) {
-            page->state = WX_STATE_SHADOW_X;
-            page->stepping_task = NULL;
-        } else {
-            ret = -2;
-        }
         spin_unlock(&global_lock);
     }
 
@@ -880,7 +686,6 @@ int wxshadow_page_enter_dormant_locked(struct wxshadow_page *page, void *vma,
         spin_lock(&global_lock);
         if (!page->dead) {
             page->state = WX_STATE_DORMANT;
-            page->stepping_task = NULL;
         }
         spin_unlock(&global_lock);
     }

@@ -68,7 +68,7 @@ int resolve_symbols(void)
     pr_info("wxshadow: resolving symbols...\n");
 
     /* ===== Memory management (all exported) ===== */
-    pr_info("wxshadow: [1/12] mm functions...\n");
+    pr_info("wxshadow: [1/10] mm functions...\n");
     RESOLVE_SYMBOL(find_vma);
     RESOLVE_SYMBOL(get_task_mm);
     RESOLVE_SYMBOL(mmput);
@@ -84,7 +84,7 @@ int resolve_symbols(void)
     }
 
     /* ===== Page allocation ===== */
-    pr_info("wxshadow: [2/12] page alloc...\n");
+    pr_info("wxshadow: [2/10] page alloc...\n");
     kfunc___get_free_pages = (typeof(kfunc___get_free_pages))
         lookup_name_safe("__get_free_pages");
     if (!kfunc___get_free_pages) {
@@ -92,7 +92,7 @@ int resolve_symbols(void)
         return -1;
     }
 
-    pr_info("wxshadow: [3/12] page free...\n");
+    pr_info("wxshadow: [3/10] page free...\n");
     kfunc_free_pages = (typeof(kfunc_free_pages))lookup_name_safe("free_pages");
     if (!kfunc_free_pages) {
         pr_err("wxshadow: free_pages not found\n");
@@ -100,7 +100,7 @@ int resolve_symbols(void)
     }
 
     /* ===== Address translation ===== */
-    pr_info("wxshadow: [5/12] address translation...\n");
+    pr_info("wxshadow: [5/10] address translation...\n");
     kvar_memstart_addr = (s64 *)lookup_name_safe("memstart_addr");
     if (!kvar_memstart_addr) {
         pr_err("wxshadow: memstart_addr not found\n");
@@ -171,7 +171,7 @@ int resolve_symbols(void)
     }
 
     /* ===== Page table operations ===== */
-    pr_info("wxshadow: [6/12] page table ops...\n");
+    pr_info("wxshadow: [6/10] page table ops...\n");
 
     {
         u64 tcr_el1;
@@ -242,7 +242,7 @@ int resolve_symbols(void)
     }
 
     /* ===== Cache operations ===== */
-    pr_info("wxshadow: [7/12] cache ops...\n");
+    pr_info("wxshadow: [7/10] cache ops...\n");
     RESOLVE_SYMBOL(flush_dcache_page);
 
     kfunc___flush_icache_range = (typeof(kfunc___flush_icache_range))
@@ -265,54 +265,12 @@ int resolve_symbols(void)
         pr_info("wxshadow: using built-in icache flush (dc cvau + ic ialluis)\n");
     }
 
-    /* ===== Debug functions ===== */
-    pr_info("wxshadow: [8/12] debug/single-step...\n");
-    kfunc_user_enable_single_step = (typeof(kfunc_user_enable_single_step))
-        lookup_name_safe("user_enable_single_step");
-    kfunc_user_disable_single_step = (typeof(kfunc_user_disable_single_step))
-        lookup_name_safe("user_disable_single_step");
-    if (!kfunc_user_enable_single_step || !kfunc_user_disable_single_step) {
-        pr_err("wxshadow: single step functions not found\n");
-        return -1;
-    }
-
-    /* ===== BRK/Step hooks ===== */
-    pr_info("wxshadow: [9/12] BRK/step hooks...\n");
-
-    /* Resolve all symbols - let wxshadow_init decide priority */
-    /* Direct hook symbols */
-    kfunc_brk_handler = (void *)lookup_name_safe("brk_handler");
-    kfunc_single_step_handler = (void *)lookup_name_safe("single_step_handler");
-    pr_info("wxshadow: brk_handler = %px\n", kfunc_brk_handler);
-    pr_info("wxshadow: single_step_handler = %px\n", kfunc_single_step_handler);
-
-    /* Register API symbols */
-    kfunc_register_user_break_hook = (typeof(kfunc_register_user_break_hook))
-        lookup_name_safe("register_user_break_hook");
-    kfunc_register_user_step_hook = (typeof(kfunc_register_user_step_hook))
-        lookup_name_safe("register_user_step_hook");
-
-    pr_info("wxshadow: register_user_break_hook = %px\n", kfunc_register_user_break_hook);
-    pr_info("wxshadow: register_user_step_hook = %px\n", kfunc_register_user_step_hook);
-
-    /* debug_hook_lock for safe manual unregister */
-    kptr_debug_hook_lock = (spinlock_t *)lookup_name_safe("debug_hook_lock");
-    pr_info("wxshadow: debug_hook_lock = %px\n", kptr_debug_hook_lock);
-
-    /* Check if at least one method is available */
-    if (!(kfunc_brk_handler && kfunc_single_step_handler) &&
-        !(kfunc_register_user_break_hook && kfunc_register_user_step_hook)) {
-        pr_err("wxshadow: neither direct hook nor register API available\n");
-        return -1;
-    }
-    pr_info("wxshadow: [9/12] done\n");
-
     /* ===== Locking ===== */
     /* NOTE: mmap_lock and page_table_lock are NOT used - we operate locklessly */
-    pr_info("wxshadow: [10/12] locking... (skipped - lockless operation)\n");
+    pr_info("wxshadow: [8/10] locking... (skipped - lockless operation)\n");
 
     /* ===== RCU ===== */
-    pr_info("wxshadow: [11/12] RCU...\n");
+    pr_info("wxshadow: [9/10] RCU...\n");
     kfunc_rcu_read_lock = (typeof(kfunc_rcu_read_lock))
         lookup_name_safe("__rcu_read_lock");
     kfunc_rcu_read_unlock = (typeof(kfunc_rcu_read_unlock))
@@ -333,7 +291,7 @@ int resolve_symbols(void)
     pr_info("wxshadow: kick_all_cpus_sync = %px\n", kfunc_kick_all_cpus_sync);
 
     /* ===== Memory allocation ===== */
-    pr_info("wxshadow: [12/12] memory alloc...\n");
+    pr_info("wxshadow: [10/10] memory alloc...\n");
     kfunc_kzalloc = (typeof(kfunc_kzalloc))lookup_name_safe("kzalloc");
     if (!kfunc_kzalloc)
         kfunc_kzalloc = (typeof(kfunc_kzalloc))lookup_name_safe("__kmalloc");

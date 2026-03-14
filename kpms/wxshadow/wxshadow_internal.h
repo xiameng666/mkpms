@@ -140,19 +140,6 @@ extern struct task_struct *wx_init_task;
 extern void (*kfunc_flush_dcache_page)(void *page);
 extern void (*kfunc___flush_icache_range)(unsigned long start, unsigned long end);
 
-/* Debug/ptrace */
-extern void (*kfunc_user_enable_single_step)(void *task);
-extern void (*kfunc_user_disable_single_step)(void *task);
-
-/* Direct handler hook */
-extern void *kfunc_brk_handler;
-extern void *kfunc_single_step_handler;
-
-/* register_user_*_hook API (fallback) */
-extern void (*kfunc_register_user_break_hook)(struct wx_break_hook *hook);
-extern void (*kfunc_register_user_step_hook)(struct wx_step_hook *hook);
-extern spinlock_t *kptr_debug_hook_lock;
-
 /* Locking - NOT USED (lockless operation) */
 
 /* RCU */
@@ -223,9 +210,6 @@ extern atomic_t wx_in_flight;
 #define WXSHADOW_RELEASE_WAIT_LOOPS 2000000
 
 /* init_task: use init_task from linux/init_task.h (KernelPatch framework) */
-
-/* ========== BRK/Step hook ========== */
-/* NOTE: Using direct brk_handler/single_step_handler hook, no struct needed */
 
 /* ========== ESR parsing macros ========== */
 
@@ -507,7 +491,6 @@ void wxshadow_page_put(struct wxshadow_page *page);
 struct wxshadow_page *wxshadow_find_page(void *mm, unsigned long addr);
 struct wxshadow_page *wxshadow_create_page(void *mm, unsigned long page_addr);
 void wxshadow_free_page(struct wxshadow_page *page);
-struct wxshadow_bp *wxshadow_find_bp(struct wxshadow_page *page_info, unsigned long addr);
 void wxshadow_sync_page_tracking(struct wxshadow_page *page);
 int wxshadow_validate_page_mapping(void *mm, void *vma, struct wxshadow_page *page_info, unsigned long page_addr);
 int wxshadow_teardown_page(struct wxshadow_page *page, const char *reason);
@@ -520,8 +503,6 @@ void wxshadow_sync_shadow_exec_zero(struct wxshadow_page *page,
                                     const char *reason);
 void wxshadow_mark_patch_dirty(struct wxshadow_page *page, unsigned long offset,
                                unsigned long len);
-void wxshadow_mark_bp_dirty(struct wxshadow_page *page, unsigned long offset);
-void wxshadow_clear_bp_dirty(struct wxshadow_page *page, unsigned long offset);
 bool wxshadow_page_has_patch_dirty(struct wxshadow_page *page);
 void wxshadow_clear_page_tracking(struct wxshadow_page *page);
 int wxshadow_restore_shadow_ranges(struct wxshadow_page *page);
@@ -541,10 +522,6 @@ int wxshadow_page_enter_original(struct wxshadow_page *page, void *vma,
                                  unsigned long addr);
 int wxshadow_page_resume_shadow(struct wxshadow_page *page, void *vma,
                                 unsigned long addr);
-int wxshadow_page_begin_stepping(struct wxshadow_page *page, void *vma,
-                                 unsigned long addr, void *task);
-int wxshadow_page_finish_stepping(struct wxshadow_page *page, void *vma,
-                                  unsigned long addr, void *task);
 int wxshadow_page_restore_original_for_teardown_locked(
     struct wxshadow_page *page, void *vma, unsigned long addr);
 int wxshadow_page_begin_gup_hide(struct wxshadow_page *page, void *mm,
@@ -576,16 +553,9 @@ void do_page_fault_before(hook_fargs3_t *args, void *udata);
 void follow_page_pte_before(hook_fargs5_t *args, void *udata);
 void follow_page_pte_after(hook_fargs5_t *args, void *udata);
 void exit_mmap_before(hook_fargs1_t *args, void *udata);
-int wxshadow_brk_handler(struct pt_regs *regs, unsigned int esr);
-int wxshadow_step_handler(struct pt_regs *regs, unsigned int esr);
-void brk_handler_before(hook_fargs3_t *args, void *udata);
-void single_step_handler_before(hook_fargs3_t *args, void *udata);
 
-/* ========== Breakpoint functions (wxshadow_bp.c) ========== */
+/* ========== Patch functions (wxshadow_bp.c) ========== */
 
-int wxshadow_do_set_bp(void *mm, unsigned long addr);
-int wxshadow_do_set_reg(void *mm, unsigned long addr, unsigned int reg_idx, unsigned long value);
-int wxshadow_do_del_bp(void *mm, unsigned long addr);
 int wxshadow_do_patch(void *mm, unsigned long addr, void __user *buf, unsigned long len);
 int wxshadow_do_release(void *mm, unsigned long addr);
 void prctl_before(hook_fargs4_t *args, void *udata);

@@ -2,7 +2,7 @@
 /*
  * W^X Shadow Memory KPM Module - Exception Handlers
  *
- * BRK handler, Step handler, Page fault handlers, exit_mmap hook.
+ * Page fault handlers, exit_mmap hook, fork protection, GUP hiding.
  *
  * Copyright (C) 2024
  */
@@ -17,7 +17,7 @@
 
 /*
  * Handle read fault - switch to the live original page with r-- permission
- * This allows integrity checks to see original code instead of BRK.
+ * This allows integrity checks to see original code instead of patched jumps.
  * Returns 0 if handled, -1 if not our fault
  */
 int wxshadow_handle_read_fault(void *mm, unsigned long addr)
@@ -300,7 +300,6 @@ void follow_page_pte_after(hook_fargs5_t *args, void *udata)
  * handles any number of shadow pages.  Each iteration pops exactly one page:
  *   - Shadow pointer is captured and NULLed under lock → prevents double-free
  *     with the module exit loop.
- *   - Single-step is disabled for any task that was in STEPPING state.
  *   - PTE is restored to original before freeing the shadow page memory.
  *   - Page struct is released via wxshadow_page_put() (list's ref).
  */
@@ -364,11 +363,6 @@ static bool wxshadow_page_has_active_mods_locked(struct wxshadow_page *page)
     if (!page)
         return false;
 
-    for (i = 0; i < page->nr_bps; i++) {
-        if (page->bps[i].active)
-            return true;
-    }
-
     for (i = 0; i < page->nr_patches; i++) {
         if (page->patches[i].active)
             return true;
@@ -395,7 +389,6 @@ static void wxshadow_pause_parent_shadow_pages(void *parent_mm)
             if (p->mm == parent_mm && !p->dead &&
                 p->state == WX_STATE_SHADOW_X &&
                 !p->fork_paused &&
-                !p->release_pending &&
                 !p->logical_release_pending &&
                 p->pfn_original && p->pfn_shadow) {
                 p->refcount++;
@@ -422,7 +415,6 @@ static void wxshadow_pause_parent_shadow_pages(void *parent_mm)
             if (!page->dead &&
                 page->state == WX_STATE_SHADOW_X &&
                 !page->fork_paused &&
-                !page->release_pending &&
                 !page->logical_release_pending) {
                 spin_unlock(&global_lock);
 
@@ -660,404 +652,3 @@ void after_copy_process_wx(hook_fargs8_t *args, void *udata)
     WX_HANDLER_EXIT();
 }
 
-/* ========== BRK and Step handlers ========== */
-
-/* Print register info */
-static void wxshadow_print_regs(struct pt_regs *regs, unsigned long pc)
-{
-    pr_info("wxshadow: ======== Breakpoint Hit ========\n");
-    pr_info("wxshadow: PC=%lx\n", pc);
-    pr_info("wxshadow: x0=%016llx x1=%016llx x2=%016llx x3=%016llx\n",
-            regs->regs[0], regs->regs[1], regs->regs[2], regs->regs[3]);
-    pr_info("wxshadow: x4=%016llx x5=%016llx x6=%016llx x7=%016llx\n",
-            regs->regs[4], regs->regs[5], regs->regs[6], regs->regs[7]);
-    pr_info("wxshadow: x29(fp)=%016llx x30(lr)=%016llx\n",
-            regs->regs[29], regs->regs[30]);
-    pr_info("wxshadow: sp=%016llx pstate=%016llx\n",
-            regs->sp, regs->pstate);
-    pr_info("wxshadow: ================================\n");
-}
-
-/* Apply register modifications */
-static void wxshadow_apply_reg_mods(struct pt_regs *regs, struct wxshadow_bp *bp)
-{
-    int i;
-    for (i = 0; i < bp->nr_reg_mods; i++) {
-        struct wxshadow_reg_mod *mod = &bp->reg_mods[i];
-        if (!mod->enabled)
-            continue;
-
-        if (mod->reg_idx <= 30) {
-            pr_info("wxshadow: modifying x%d: %016llx -> %016llx\n",
-                    mod->reg_idx, regs->regs[mod->reg_idx], mod->value);
-            regs->regs[mod->reg_idx] = mod->value;
-        } else if (mod->reg_idx == 31) {
-            pr_info("wxshadow: modifying sp: %016llx -> %016llx\n",
-                    regs->sp, mod->value);
-            regs->sp = mod->value;
-        }
-    }
-}
-
-/* Get current task's mm */
-static void *get_current_mm(void)
-{
-    return kfunc_get_task_mm(current);
-}
-
-/*
- * Find page by virtual address - used in BRK handler.
- * If page is in STEPPING state, spin-wait for it to complete.
- *
- * Returns page_info with refcount incremented (caller must call
- * wxshadow_page_put when done).  Returns NULL if not found (no ref taken).
- */
-static struct wxshadow_page *wxshadow_find_by_addr(void *mm, unsigned long addr)
-{
-    struct list_head *pos;
-    struct wxshadow_page *page_info;
-    unsigned long page_addr = addr & PAGE_MASK;
-    int retry;
-
-    spin_lock(&global_lock);
-    list_for_each(pos, &page_list) {
-        page_info = container_of(pos, struct wxshadow_page, list);
-
-        if (page_info->mm != mm)
-            continue;
-
-        if (page_info->page_addr != page_addr)
-            continue;
-
-        if (!page_info->pfn_shadow)
-            continue;
-
-        if (page_info->state == WX_STATE_SHADOW_X) {
-            page_info->refcount++;     /* caller's reference */
-            spin_unlock(&global_lock);
-            return page_info;
-        }
-
-        if (page_info->state == WX_STATE_STEPPING) {
-            retry = 0;
-            while (page_info->state == WX_STATE_STEPPING && retry++ < 10000) {
-                spin_unlock(&global_lock);
-                cpu_relax();
-                spin_lock(&global_lock);
-                if (list_empty(&page_list))
-                    goto not_found;
-            }
-
-            if (page_info->state == WX_STATE_SHADOW_X) {
-                pr_info("wxshadow: find_by_addr: waited %d iterations for STEPPING->SHADOW_X\n", retry);
-                page_info->refcount++;  /* caller's reference */
-                spin_unlock(&global_lock);
-                return page_info;
-            }
-
-            pr_info("wxshadow: find_by_addr: timeout waiting for STEPPING, state=%d\n",
-                    page_info->state);
-            goto not_found;
-        }
-
-        pr_info("wxshadow: find_by_addr: found page but state=%d (need SHADOW_X=%d)\n",
-                page_info->state, WX_STATE_SHADOW_X);
-    }
-not_found:
-    spin_unlock(&global_lock);
-    return NULL;
-}
-
-static bool wxshadow_can_resume_stale_brk(void *mm, unsigned long pc)
-{
-    u64 *ptep;
-    u64 pte_val;
-    unsigned long pfn;
-    void *page_kaddr;
-    u32 insn;
-
-    ptep = get_user_pte(mm, pc, NULL);
-    if (!ptep)
-        return false;
-
-    pte_val = *ptep;
-    if (!(pte_val & PTE_VALID))
-        return false;
-
-    pfn = (pte_val & 0x0000FFFFFFFFF000UL) >> PAGE_SHIFT;
-    page_kaddr = pfn_to_kaddr(pfn);
-    if (!is_kva((unsigned long)page_kaddr))
-        return false;
-
-    insn = *(u32 *)((char *)page_kaddr + (pc & ~PAGE_MASK));
-    return insn != WXSHADOW_BRK_INSN;
-}
-
-static void wxshadow_brk_inflight_put(struct wxshadow_page *page_info)
-{
-    spin_lock(&global_lock);
-    if (page_info->brk_in_flight > 0)
-        page_info->brk_in_flight--;
-    spin_unlock(&global_lock);
-}
-
-/* BRK handler implementation (called with in-flight counter already incremented) */
-static int wxshadow_brk_handler_impl(struct pt_regs *regs, unsigned int esr)
-{
-    unsigned long pc = regs->pc;
-    unsigned long page_addr = pc & PAGE_MASK;
-    void *mm = get_current_mm();
-    void *vma;
-    struct wxshadow_page *page_info = NULL;
-    struct wxshadow_bp *bp;
-    int ret;
-
-    pr_info("wxshadow: BRK handler ENTER pc=%lx esr=%x mm=%px\n", pc, esr, mm);
-
-    if (!mm)
-        return DBG_HOOK_ERROR;
-
-    page_info = wxshadow_find_by_addr(mm, pc);  /* caller ref */
-    if (!page_info) {
-        if (wxshadow_can_resume_stale_brk(mm, pc)) {
-            pr_info("wxshadow: BRK: stale trap at pc=%lx after release, resume current mapping\n",
-                    pc);
-            kfunc_mmput(mm);
-            return DBG_HOOK_HANDLED;
-        }
-        pr_info("wxshadow: BRK: not our breakpoint at pc=%lx\n", pc);
-        kfunc_mmput(mm);
-        return DBG_HOOK_ERROR;
-    }
-
-    /*
-     * If the page was marked dead by the exit loop between find_by_addr and
-     * here, don't claim the BRK — let the kernel deliver SIGTRAP.  The exit
-     * loop is already restoring the original PTE.
-     */
-    spin_lock(&global_lock);
-    if (page_info->dead) {
-        spin_unlock(&global_lock);
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        return DBG_HOOK_ERROR;
-    }
-    page_info->brk_in_flight++;
-    spin_unlock(&global_lock);
-
-    /* Get VMA (lockless) */
-    vma = kfunc_find_vma(mm, pc);
-    if (!vma || vma_start(vma) > pc) {
-        wxshadow_brk_inflight_put(page_info);
-        wxshadow_teardown_page(page_info, "VMA Gone (BRK handler)");
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        return DBG_HOOK_ERROR;
-    }
-
-    if (!wxshadow_validate_page_mapping(mm, vma, page_info, page_addr)) {
-        wxshadow_brk_inflight_put(page_info);
-        wxshadow_teardown_page(page_info, "Mapping Changed (BRK handler)");
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        return DBG_HOOK_ERROR;
-    }
-
-    bp = wxshadow_find_bp(page_info, pc);
-    ret = wxshadow_page_begin_stepping(page_info, vma, page_addr, current);
-    if (ret != 0) {
-        wxshadow_brk_inflight_put(page_info);
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        if (ret == -16) {
-            pr_info("wxshadow: BRK: page released while entering step at pc=%lx, resume on original mapping\n",
-                    pc);
-            return DBG_HOOK_HANDLED;
-        }
-        return DBG_HOOK_ERROR;
-    }
-    wxshadow_brk_inflight_put(page_info);
-
-    wxshadow_print_regs(regs, pc);
-
-    if (bp && bp->nr_reg_mods > 0) {
-        wxshadow_apply_reg_mods(regs, bp);
-    }
-
-    wxshadow_page_put(page_info);  /* release caller ref */
-    kfunc_mmput(mm);
-
-    kfunc_user_enable_single_step(current);
-
-    pr_info("wxshadow: BRK handler EXIT success, single-step enabled\n");
-    return DBG_HOOK_HANDLED;
-}
-
-int wxshadow_brk_handler(struct pt_regs *regs, unsigned int esr)
-{
-    int ret;
-    WX_HANDLER_ENTER();
-    ret = wxshadow_brk_handler_impl(regs, esr);
-    WX_HANDLER_EXIT();
-    return ret;
-}
-
-/* Single-step handler implementation */
-static int wxshadow_step_handler_impl(struct pt_regs *regs, unsigned int esr)
-{
-    void *mm = get_current_mm();
-    struct list_head *pos;
-    struct wxshadow_page *page_info = NULL;
-    void *vma;
-    int found = 0;
-    unsigned long page_addr = 0;
-    int ret;
-
-    if (!mm)
-        return DBG_HOOK_ERROR;
-
-    spin_lock(&global_lock);
-    list_for_each(pos, &page_list) {
-        page_info = container_of(pos, struct wxshadow_page, list);
-        if (page_info->mm != mm)
-            continue;
-
-        if (page_info->state == WX_STATE_STEPPING &&
-            page_info->stepping_task == current) {
-            /*
-             * If the exit loop marked this page dead between the BRK handler
-             * setting STEPPING and us arriving here, skip the switch-to-shadow
-             * (the exit loop is restoring the original mapping) and just
-             * disable single-step.
-             */
-            if (page_info->dead) {
-                spin_unlock(&global_lock);
-                kfunc_user_disable_single_step(current);
-                kfunc_mmput(mm);
-                return DBG_HOOK_HANDLED;
-            }
-            page_addr = page_info->page_addr;
-            page_info->refcount++;  /* caller's reference */
-            found = 1;
-            break;
-        }
-    }
-    spin_unlock(&global_lock);
-
-    if (!found) {
-        pr_info("wxshadow: step handler: NOT FOUND! pc=%llx mm=%px current=%px\n",
-                regs->pc, mm, current);
-        spin_lock(&global_lock);
-        list_for_each(pos, &page_list) {
-            page_info = container_of(pos, struct wxshadow_page, list);
-            pr_info("wxshadow:   page mm=%px addr=%lx: state=%d stepping_task=%px\n",
-                    page_info->mm, page_info->page_addr, page_info->state, page_info->stepping_task);
-        }
-        spin_unlock(&global_lock);
-        kfunc_mmput(mm);
-        return DBG_HOOK_ERROR;
-    }
-
-    /* Get VMA (lockless) */
-    vma = kfunc_find_vma(mm, page_addr);
-
-    if (!vma || vma_start(vma) > page_addr) {
-        wxshadow_teardown_page(page_info, "VMA Gone (step handler)");
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        kfunc_user_disable_single_step(current);
-        return DBG_HOOK_HANDLED;
-    }
-
-    if (!wxshadow_validate_page_mapping(mm, vma, page_info, page_addr)) {
-        wxshadow_teardown_page(page_info, "Mapping Changed (step handler)");
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        kfunc_user_disable_single_step(current);
-        return DBG_HOOK_HANDLED;
-    }
-
-    ret = wxshadow_page_finish_stepping(page_info, vma, page_addr, current);
-    if (ret < 0) {
-        pr_err("wxshadow: step: failed to switch back to shadow for addr=%lx: %d\n",
-               page_addr, ret);
-        wxshadow_teardown_page(page_info, "step restore shadow failed");
-        wxshadow_page_put(page_info);
-        kfunc_mmput(mm);
-        kfunc_user_disable_single_step(current);
-        return DBG_HOOK_HANDLED;
-    }
-
-    if (ret > 0) {
-        pr_info("wxshadow: step done at pc=%llx, finalized pending release\n",
-                regs->pc);
-    } else {
-        pr_info("wxshadow: step done at pc=%llx, switched back to shadow\n",
-                regs->pc);
-        pr_info("wxshadow: step: state updated to SHADOW_X\n");
-    }
-    wxshadow_page_put(page_info);  /* release caller ref */
-    kfunc_mmput(mm);
-
-    kfunc_user_disable_single_step(current);
-
-    return DBG_HOOK_HANDLED;
-}
-
-int wxshadow_step_handler(struct pt_regs *regs, unsigned int esr)
-{
-    int ret;
-    WX_HANDLER_ENTER();
-    ret = wxshadow_step_handler_impl(regs, esr);
-    WX_HANDLER_EXIT();
-    return ret;
-}
-
-/* ========== Direct handler hook wrappers (method 2) ========== */
-
-#define BRK_COMMENT_MASK    0xFFFF
-#define ESR_ELx_ISS_LOCAL(esr)    ((esr) & 0x1FFFFFF)
-
-/*
- * brk_handler before hook
- */
-void brk_handler_before(hook_fargs3_t *args, void *udata)
-{
-    unsigned int esr = (unsigned int)args->arg1;
-    struct pt_regs *regs = (struct pt_regs *)args->arg2;
-    u16 imm;
-    int ret;
-
-    imm = ESR_ELx_ISS_LOCAL(esr) & BRK_COMMENT_MASK;
-
-    if (imm != WXSHADOW_BRK_IMM)
-        return;
-
-    if (!user_mode(regs))
-        return;
-
-    ret = wxshadow_brk_handler(regs, esr);
-    if (ret == DBG_HOOK_HANDLED) {
-        args->skip_origin = true;
-        args->ret = 0;
-    }
-}
-
-/*
- * single_step_handler before hook
- */
-void single_step_handler_before(hook_fargs3_t *args, void *udata)
-{
-    unsigned int esr = (unsigned int)args->arg1;
-    struct pt_regs *regs = (struct pt_regs *)args->arg2;
-    int ret;
-
-    if (!user_mode(regs))
-        return;
-
-    ret = wxshadow_step_handler(regs, esr);
-    if (ret == DBG_HOOK_HANDLED) {
-        args->skip_origin = true;
-        args->ret = 0;
-    }
-}

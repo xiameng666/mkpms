@@ -16,13 +16,10 @@
 #define PAGE_MASK       (~(PAGE_SIZE - 1))
 
 /* prctl options for wxshadow */
-#define PR_WXSHADOW_SET_BP      0x57580001  /* WX + 1 */
-#define PR_WXSHADOW_SET_REG     0x57580002  /* WX + 2 */
-#define PR_WXSHADOW_DEL_BP      0x57580003  /* WX + 3 */
 #define PR_WXSHADOW_SET_TLB_MODE 0x57580004 /* WX + 4: Set TLB flush mode */
 #define PR_WXSHADOW_GET_TLB_MODE 0x57580005 /* WX + 5: Get TLB flush mode */
-#define PR_WXSHADOW_PATCH       0x57580006  /* WX + 6: Patch shadow page via kernel VA */
-#define PR_WXSHADOW_RELEASE     0x57580008  /* WX + 8: Release shadow */
+#define PR_WXSHADOW_PATCH       0x57585804  /* Patch shadow page (frida-rust compatible) */
+#define PR_WXSHADOW_RELEASE     0x57585805  /* Release shadow (frida-rust compatible) */
 
 /* TLB flush modes */
 enum wxshadow_tlb_mode {
@@ -32,13 +29,6 @@ enum wxshadow_tlb_mode {
     WX_TLB_MODE_FULL,           /* Full: flush entire TLB (vmalle1is) */
 };
 
-/* BRK immediate value */
-#define WXSHADOW_BRK_IMM        0x007
-
-/* BRK instruction encoding */
-#define AARCH64_BREAK_MON       0xd4200000
-#define WXSHADOW_BRK_INSN       (AARCH64_BREAK_MON | (WXSHADOW_BRK_IMM << 5))
-
 /* Instruction size */
 #define AARCH64_INSN_SIZE       4
 
@@ -46,38 +36,15 @@ enum wxshadow_tlb_mode {
 enum wxshadow_state {
     WX_STATE_NONE = 0,      /* No shadow allocated */
     WX_STATE_ORIGINAL,      /* VA mapped to original page (r--) */
-    WX_STATE_SHADOW_X,      /* VA mapped to shadow, permission --x */
-    WX_STATE_STEPPING,      /* Single-stepping original instruction (r-x) */
+    WX_STATE_SHADOW_X,      /* VA mapped to shadow, permission --x (jumps active) */
     WX_STATE_DORMANT,       /* Hook retired; VA restored to original, shadow kept */
 };
 
-/* Maximum register modifications per breakpoint */
-#define WXSHADOW_MAX_REG_MODS       4
-
-/* Maximum breakpoints per page */
-#define WXSHADOW_MAX_BPS_PER_PAGE   16
+/* Maximum patches per page */
 #define WXSHADOW_MAX_PATCHES_PER_PAGE 32
-#define WXSHADOW_MAX_ACTIVE_MODS_PER_PAGE \
-    (WXSHADOW_MAX_BPS_PER_PAGE + WXSHADOW_MAX_PATCHES_PER_PAGE)
 #define WXSHADOW_DIRTY_WORD_BITS    (sizeof(unsigned long) * 8)
 #define WXSHADOW_DIRTY_BITMAP_WORDS \
     ((PAGE_SIZE + WXSHADOW_DIRTY_WORD_BITS - 1) / WXSHADOW_DIRTY_WORD_BITS)
-
-/* Register modification entry */
-struct wxshadow_reg_mod {
-    u8 reg_idx;             /* Register index (0-30 for x0-x30, 31=sp) */
-    bool enabled;           /* Whether this modification is active */
-    u64 value;              /* Value to set */
-};
-
-/* Per-breakpoint info */
-struct wxshadow_bp {
-    unsigned long addr;     /* Breakpoint address */
-    bool active;            /* Whether this bp is active */
-    u64 serial;             /* Last write order on shadow page */
-    struct wxshadow_reg_mod reg_mods[WXSHADOW_MAX_REG_MODS];
-    int nr_reg_mods;        /* Number of active register modifications */
-};
 
 struct wxshadow_patch {
     u16 offset;             /* Patch start offset within page */
@@ -99,27 +66,19 @@ struct wxshadow_page {
     unsigned long pfn_shadow;       /* Shadow page PFN */
     void *shadow_page;              /* Shadow page kernel VA (for free) */
     enum wxshadow_state state;      /* Current state */
-    void *stepping_task;            /* Task currently single-stepping */
-    int brk_in_flight;              /* BRK handlers between trap and STEPPING */
 
     /*
      * Lifecycle fields (protected by global_lock):
-     *   refcount: 1 while in page_list (list's ref); each find_page/find_by_addr
+     *   refcount: 1 while in page_list (list's ref); each find_page
      *             caller increments before releasing the lock and must call
      *             wxshadow_page_put() when done.  Struct is kfree'd when it
      *             reaches 0.
      *   dead:     set to true when the page is removed from page_list.
      *             Handlers that obtained a ref before removal must check this
      *             flag and skip any PTE-switch-to-shadow operations.
-     *   release_pending:
-     *             set when user/module teardown arrives while a task is in the
-     *             STEPPING state.  The page stays in page_list so the step
-     *             handler can finalize the teardown after the original
-     *             instruction retires.
      *   logical_release_pending:
      *             set when a user-facing release wants to retire the hook
-     *             without tearing down the page.  The step handler switches the
-     *             page into DORMANT once the original instruction retires.
+     *             without tearing down the page.
      *   fork_paused:
      *             set while copy_process is cloning the parent's mm.  The
      *             parent PTE is temporarily restored to the original page so
@@ -128,50 +87,15 @@ struct wxshadow_page {
      */
     int  refcount;
     bool dead;
-    bool release_pending;
     bool logical_release_pending;
     bool fork_paused;
     atomic_t pte_lock;            /* Serializes PTE rewrites for this page */
 
-    /* Breakpoint info */
-    struct wxshadow_bp bps[WXSHADOW_MAX_BPS_PER_PAGE];
-    int nr_bps;                     /* Number of breakpoints */
+    /* Patch records */
     struct wxshadow_patch patches[WXSHADOW_MAX_PATCHES_PER_PAGE];
     int nr_patches;                 /* Number of patch records */
     u64 next_mod_serial;            /* Monotonic shadow write serial */
-    unsigned long bp_dirty[WXSHADOW_DIRTY_BITMAP_WORDS];
     unsigned long patch_dirty[WXSHADOW_DIRTY_BITMAP_WORDS];
-};
-
-/* BRK handler return values */
-#define DBG_HOOK_HANDLED    0
-#define DBG_HOOK_ERROR      1
-
-/* Hook method selection */
-enum wx_hook_method {
-    WX_HOOK_METHOD_NONE = 0,
-    WX_HOOK_METHOD_DIRECT,      /* Direct hook (preferred) */
-    WX_HOOK_METHOD_REGISTER,    /* register_user_*_hook API (fallback) */
-};
-
-/*
- * struct break_hook - for register_user_break_hook API
- * Must match kernel's struct break_hook layout (arch/arm64/include/asm/debug-monitors.h)
- */
-struct wx_break_hook {
-    struct list_head node;
-    int (*fn)(struct pt_regs *regs, unsigned int esr);
-    u16 imm;
-    u16 mask;
-};
-
-/*
- * struct step_hook - for register_user_step_hook API
- * Must match kernel's struct step_hook layout (arch/arm64/include/asm/debug-monitors.h)
- */
-struct wx_step_hook {
-    struct list_head node;
-    int (*fn)(struct pt_regs *regs, unsigned int esr);
 };
 
 /* PTE bits - use pgtable.h definitions if available */
