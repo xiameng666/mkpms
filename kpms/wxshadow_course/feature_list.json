@@ -1,0 +1,307 @@
+{
+  "project": "wxshadow_kernel_course",
+  "description": "W^X Shadow 模块涉及的 Linux 内核知识课程体系",
+  "chapters": [
+    {
+      "id": "CH01",
+      "category": "architecture",
+      "title": "ARM64 体系结构基础",
+      "description": "理解 ARM64 处理器的基本架构，为后续页表和异常处理学习打下基础",
+      "priority": "high",
+      "topics": [
+        "ARM64 异常级别 (EL0-EL3)",
+        "AArch64 执行状态与寄存器",
+        "系统寄存器访问 (MRS/MSR)",
+        "异常向量表"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH02",
+      "category": "memory",
+      "title": "ARM64 虚拟内存系统",
+      "description": "深入理解 ARM64 的虚拟地址翻译机制，包括页表结构和 TLB",
+      "priority": "high",
+      "topics": [
+        "虚拟地址空间布局 (TTBR0/TTBR1)",
+        "TCR_EL1 寄存器配置",
+        "4级/3级页表结构 (PGD/PUD/PMD/PTE)",
+        "页表项格式与权限位 (PTE_USER/PTE_RDONLY/PTE_UXN)",
+        "地址翻译指令 (AT S1E1R)",
+        "PFN 与物理地址转换"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH03",
+      "category": "memory",
+      "title": "TLB (Translation Lookaside Buffer)",
+      "description": "理解 TLB 的工作原理和刷新机制，这是 wxshadow 页面切换的关键",
+      "priority": "high",
+      "topics": [
+        "TLB 结构与工作原理",
+        "TLB 失效与刷新",
+        "TLBI 指令详解 (VALE1IS/VAALE1IS/VMALLE1IS)",
+        "ASID (Address Space ID) 的作用",
+        "DSB/ISB 内存屏障与 TLB 刷新顺序"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH04",
+      "category": "debug",
+      "title": "ARM64 调试异常机制",
+      "description": "理解 BRK 指令和单步调试的实现原理",
+      "priority": "high",
+      "topics": [
+        "BRK 指令编码与立即数",
+        "软件断点异常 (ESR_ELx_EC_BKPT)",
+        "brk_handler 处理流程",
+        "单步调试 (Single Step)",
+        "MDSCR_EL1 与 PSTATE.SS",
+        "single_step_handler 处理流程",
+        "user_enable_single_step / user_disable_single_step"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH05",
+      "category": "memory",
+      "title": "ARM64 缓存一致性",
+      "description": "理解指令缓存和数据缓存的一致性问题，以及如何正确刷新缓存",
+      "priority": "high",
+      "topics": [
+        "Cache 层次结构 (L1/L2/L3)",
+        "D-Cache 与 I-Cache 的分离",
+        "dc cvau 指令 (Clean to PoU)",
+        "ic ialluis 指令 (Invalidate All)",
+        "CTR_EL0 寄存器与缓存行大小",
+        "跨进程代码修改的缓存问题"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH06",
+      "category": "memory",
+      "title": "Linux 内存管理 - mm_struct",
+      "description": "深入理解 Linux 进程的内存描述符和相关操作",
+      "priority": "high",
+      "topics": [
+        "mm_struct 结构体详解",
+        "pgd (页全局目录) 指针",
+        "mm->context.id 与 ASID",
+        "mmap/mmap_base 进程地址空间布局",
+        "get_task_mm / mmput 引用计数",
+        "exit_mmap 进程退出清理"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH07",
+      "category": "memory",
+      "title": "Linux 内存管理 - VMA",
+      "description": "理解虚拟内存区域 (VMA) 的概念和操作",
+      "priority": "high",
+      "topics": [
+        "vm_area_struct 结构体",
+        "vm_start / vm_end / vm_mm 字段",
+        "find_vma 查找 VMA",
+        "VMA 权限位 (VM_READ/VM_WRITE/VM_EXEC)",
+        "VMA 与页表的关系"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH08",
+      "category": "memory",
+      "title": "Linux 页表操作",
+      "description": "理解 Linux 内核中的页表遍历和修改操作",
+      "priority": "high",
+      "topics": [
+        "pgd_offset / pud_offset / pmd_offset / pte_offset_kernel",
+        "get_user_pte 锁无关页表遍历",
+        "set_pte_at 原子写 PTE",
+        "make_pte 构造 PTE 值",
+        "THP (Transparent Huge Pages) 与 PMD block",
+        "__split_huge_pmd 分割大页"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH09",
+      "category": "memory",
+      "title": "Linux 页面分配",
+      "description": "理解内核页面分配机制，wxshadow 用此分配 shadow 页",
+      "priority": "medium",
+      "topics": [
+        "GFP 标志位 (GFP_KERNEL, GFP_ATOMIC)",
+        "__get_free_pages 分配连续物理页",
+        "free_pages 释放页面",
+        "kzalloc / kfree 内核内存分配",
+        "物理地址与内核虚拟地址转换 (phys_to_virt/virt_to_phys)"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH10",
+      "category": "process",
+      "title": "Linux 进程管理 - task_struct",
+      "description": "深入理解 Linux 进程描述符和进程链表",
+      "priority": "high",
+      "topics": [
+        "task_struct 结构体关键字段",
+        "tasks 链表与进程遍历",
+        "mm / active_mm 指针",
+        "comm 进程名",
+        "cred / real_cred 权限凭据",
+        "pid / tgid 进程标识",
+        "find_task_by_vpid 查找进程",
+        "init_task (swapper 进程)"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH11",
+      "category": "process",
+      "title": "Linux 进程管理 - current 宏",
+      "description": "理解 current 宏的实现原理",
+      "priority": "medium",
+      "topics": [
+        "ARM64 current 实现原理 (sp_el0)",
+        "内核栈与 current 的关系",
+        "current 在中断/异常上下文的行为"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH12",
+      "category": "sync",
+      "title": "Linux 内核同步机制",
+      "description": "理解 wxshadow 中使用的各种同步机制",
+      "priority": "high",
+      "topics": [
+        "Spinlock (自旋锁)",
+        "_raw_spin_lock / _raw_spin_unlock",
+        "原子操作 (atomic_t, atomic_cmpxchg)",
+        "内存屏障 (barrier, smp_wmb, smp_rmb)",
+        "RCU (Read-Copy-Update)",
+        "__rcu_read_lock / __rcu_read_unlock",
+        "synchronize_rcu / kick_all_cpus_sync"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH13",
+      "category": "syscall",
+      "title": "Linux 系统调用与 Hook",
+      "description": "理解系统调用机制和 hook 技术",
+      "priority": "high",
+      "topics": [
+        "ARM64 系统调用入口 (SVC 指令)",
+        "prctl 系统调用详解",
+        "KernelPatch hook_wrap 机制",
+        "hook_fargs4_t 参数结构",
+        "skip_origin 跳过原系统调用"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH14",
+      "category": "kernel",
+      "title": "Linux 内核符号解析",
+      "description": "理解 kallsyms 机制和动态符号查找",
+      "priority": "medium",
+      "topics": [
+        "kallsyms 机制原理",
+        "kallsyms_lookup_name 函数",
+        "kallsyms_on_each_symbol 遍历符号",
+        "偏移量动态扫描技术",
+        "安全内存访问 (copy_from_kernel_nofault)"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH15",
+      "category": "exception",
+      "title": "ARM64 异常与缺页处理",
+      "description": "理解异常处理和缺页中断",
+      "priority": "high",
+      "topics": [
+        "ESR_EL1 (Exception Syndrome Register)",
+        "异常类型判断 (ESR_ELx_EC)",
+        "指令终止 vs 数据终止 (IABT/DABT)",
+        "权限错误 (Permission Fault) FSC 编码",
+        "do_page_fault 处理流程",
+        "WNR/S1PTW/CM 位解析"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH16",
+      "category": "technique",
+      "title": "Shadow Page 技术原理",
+      "description": "深入理解 wxshadow 的核心技术 - Shadow 页面机制",
+      "priority": "high",
+      "topics": [
+        "W^X 保护概念",
+        "Shadow 页面原理",
+        "页面状态机 (NONE/SHADOW_X/ORIGINAL/STEPPING/DORMANT)",
+        "隐藏断点实现机制",
+        "读执行分离 (读原始页，执行 shadow 页)",
+        "单步执行恢复流程"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH17",
+      "category": "technique",
+      "title": "GUP 隐藏与 Fork 保护",
+      "description": "理解如何保护 shadow 页不被其他机制读取",
+      "priority": "medium",
+      "topics": [
+        "GUP (get_user_pages) 机制",
+        "follow_page_pte 函数",
+        "/proc/pid/mem 读取保护",
+        "ptrace 读取保护",
+        "fork 时的页表复制",
+        "dup_mmap / copy_process hook"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    },
+    {
+      "id": "CH18",
+      "category": "technique",
+      "title": "wxshadow 模块架构总览",
+      "description": "综合理解 wxshadow 模块的整体架构和工作流程",
+      "priority": "high",
+      "topics": [
+        "模块初始化流程",
+        "符号解析与偏移扫描",
+        "prctl 接口设计",
+        "BRK handler 流程",
+        "Step handler 流程",
+        "页面生命周期管理",
+        "模块卸载与资源清理"
+      ],
+      "passes": false,
+      "web_search_needed": true
+    }
+  ]
+}

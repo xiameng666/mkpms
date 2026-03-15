@@ -1,0 +1,63 @@
+# W^X Shadow 内核知识课程 - 进度日志
+
+## 初始化完成
+- 日期: 2026-03-15
+- 状态: 课程体系已创建
+
+## 课程概述
+本课程基于 wxshadow 内核模块，系统讲解涉及的 Linux 内核和 ARM64 体系结构知识。
+
+## 章节列表 (18章)
+
+### 第一部分: ARM64 体系结构
+1. CH01: ARM64 体系结构基础
+2. CH02: ARM64 虚拟内存系统
+3. CH03: TLB (Translation Lookaside Buffer)
+4. CH04: ARM64 调试异常机制
+5. CH05: ARM64 缓存一致性
+
+### 第二部分: Linux 内存管理
+6. CH06: Linux 内存管理 - mm_struct
+7. CH07: Linux 内存管理 - VMA
+8. CH08: Linux 页表操作
+9. CH09: Linux 页面分配
+
+### 第三部分: Linux 进程管理
+10. CH10: Linux 进程管理 - task_struct
+11. CH11: Linux 进程管理 - current 宏
+
+### 第四部分: 内核同步与机制
+12. CH12: Linux 内核同步机制
+13. CH13: Linux 系统调用与 Hook
+14. CH14: Linux 内核符号解析
+15. CH15: ARM64 异常与缺页处理
+
+### 第五部分: wxshadow 核心技术
+16. CH16: Shadow Page 技术原理
+17. CH17: GUP 隐藏与 Fork 保护
+18. CH18: wxshadow 模块架构总览
+
+## 进度追踪
+| 章节 | 状态 | 完成日期 |
+|------|------|----------|
+| CH01 | completed | 2026-03-15 |
+| CH02 | completed | 2026-03-15 |
+| CH03 | completed | 2026-03-15 |
+| CH04 | completed | 2026-03-15 |
+| CH05 | completed | 2026-03-15 |
+| CH06 | completed | 2026-03-15 |
+| CH07 | completed | 2026-03-15 |
+| CH08 | completed | 2026-03-15 |
+| CH09 | completed | 2026-03-15 |
+| CH10 | completed | 2026-03-15 |
+| CH11 | completed | 2026-03-15 |
+| CH12 | completed | 2026-03-15 |
+| CH13 | completed | 2026-03-15 |
+| CH14 | completed | 2026-03-15 |
+| CH15 | completed | 2026-03-15 |
+| CH16 | completed | 2026-03-15 |
+| CH17 | completed | 2026-03-15 |
+| CH18 | completed | 2026-03-15 |
+
+---
+最后更新: 2026-03-15
