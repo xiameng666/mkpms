@@ -2,3 +2,5 @@
 build/
 cmake-build-debug/
 tools/kpatch/kpatch
+/build_t2
+/kernel

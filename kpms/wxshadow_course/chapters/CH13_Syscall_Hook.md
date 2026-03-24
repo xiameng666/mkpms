@@ -45,14 +45,11 @@ __arm64_sys_prctl
 int prctl(int option, unsigned long arg2, unsigned long arg3,
           unsigned long arg4, unsigned long arg5);
 
-/* wxshadow 定义的选项 */
-#define PR_WXSHADOW_SET_BP      0x57580001  // 设置断点
-#define PR_WXSHADOW_SET_REG     0x57580002  // 设置寄存器修改
-#define PR_WXSHADOW_DEL_BP      0x57580003  // 删除断点
+/* wxshadow 定义的选项 (frida-rust 兼容接口) */
+#define PR_WXSHADOW_PATCH       0x57585804  // 写入 patch 到 shadow 页
+#define PR_WXSHADOW_RELEASE     0x57585805  // 释放 shadow 页
 #define PR_WXSHADOW_SET_TLB_MODE 0x57580004 // 设置 TLB 模式
 #define PR_WXSHADOW_GET_TLB_MODE 0x57580005 // 获取 TLB 模式
-#define PR_WXSHADOW_PATCH       0x57580006  // Patch 代码
-#define PR_WXSHADOW_RELEASE     0x57580008  // 释放 shadow
 ```
 
 ---
@@ -96,67 +93,46 @@ void prctl_before(hook_fargs4_t *args, void *udata)
     pid_t pid;
 
     /* 只处理 wxshadow 选项 */
-    if (option < PR_WXSHADOW_SET_BP || option > PR_WXSHADOW_RELEASE)
+    if (option != PR_WXSHADOW_PATCH && option != PR_WXSHADOW_RELEASE &&
+        option != PR_WXSHADOW_SET_TLB_MODE && option != PR_WXSHADOW_GET_TLB_MODE)
         return;
 
     WX_HANDLER_ENTER();
 
     switch (option) {
-    case PR_WXSHADOW_SET_BP:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
-        if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        ret = wxshadow_do_set_bp(mm, arg3);
-        kfunc_mmput(mm);
-        args->ret = ret;
-        args->skip_origin = 1;
-        break;
-
-    case PR_WXSHADOW_SET_REG:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
-        if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        ret = wxshadow_do_set_reg(mm, arg3, (unsigned int)arg4, args->arg4);
-        kfunc_mmput(mm);
-        args->ret = ret;
-        args->skip_origin = 1;
-        break;
-
-    case PR_WXSHADOW_DEL_BP:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
-        if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        if (arg3 == 0) {
-            ret = wxshadow_release_pages_for_mm(mm, "del_all_bp");
-        } else {
-            ret = wxshadow_do_del_bp(mm, arg3);
-        }
-        kfunc_mmput(mm);
-        args->ret = ret;
-        args->skip_origin = 1;
-        break;
-
     case PR_WXSHADOW_PATCH:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
+        /* prctl(0x57585804, page_addr, buf_ptr, len, offset_in_page) */
+        mm = kfunc_get_task_mm(current);
         if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        ret = wxshadow_do_patch(mm, arg3, (void __user *)arg4, args->arg4);
+        ret = wxshadow_do_patch(mm, arg2, (void __user *)arg3, arg4, args->arg4);
         kfunc_mmput(mm);
         args->ret = ret;
         args->skip_origin = 1;
         break;
 
     case PR_WXSHADOW_RELEASE:
-        pid = (pid_t)arg2;
-        mm = resolve_pid_to_mm(pid);
+        /* prctl(0x57585805, page_addr, len, offset_in_page, 0) */
+        /* prctl(0x57585805, 0, 0, 0, 0) → release all */
+        mm = kfunc_get_task_mm(current);
         if (!mm) { args->ret = -3; args->skip_origin = 1; break; }
-        if (arg3 == 0) {
+        if (arg2 == 0) {
             ret = wxshadow_release_pages_for_mm(mm, "release_all");
         } else {
-            ret = wxshadow_do_release(mm, arg3);
+            ret = wxshadow_do_release(mm, arg2, arg3, arg4);
         }
         kfunc_mmput(mm);
         args->ret = ret;
+        args->skip_origin = 1;
+        break;
+
+    case PR_WXSHADOW_SET_TLB_MODE:
+        tlb_flush_mode = (int)arg2;
+        args->ret = 0;
+        args->skip_origin = 1;
+        break;
+
+    case PR_WXSHADOW_GET_TLB_MODE:
+        args->ret = tlb_flush_mode;
         args->skip_origin = 1;
         break;
     }

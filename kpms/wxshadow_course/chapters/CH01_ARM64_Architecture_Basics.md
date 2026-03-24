@@ -169,7 +169,7 @@ static inline unsigned long vaddr_to_paddr_at(unsigned long vaddr)
 
 - [ARM Documentation - MSR (register)](https://developer.arm.com/documentation/ddi0602/2021-12/Base-Instructions/MSR--register---Move-general-purpose-register-to-System-Register-)
 - [ARM Documentation - MRS](https://developer.arm.com/documentation/ddi0596/2021-06/Base-Instructions/MRS--Move-System-Register-?lang=en)
-- [AArch64 Instruction Set Overview](https://medium.com/%20vince-engineering/aarch64-instruction-set-architecture-19d2d68392b)
+- [AArch64 Instruction Set Overview (PDF)](https://armkeil.blob.core.windows.net/developer/Files/pdf/graphics-and-multimedia/ARMv8_InstructionSetOverview.pdf)
 
 ---
 

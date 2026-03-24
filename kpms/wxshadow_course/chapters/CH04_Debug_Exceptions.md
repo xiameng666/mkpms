@@ -27,9 +27,11 @@ BRK #<imm16>
 | 指令 | 编码 |
 |------|------|
 | `BRK #0` | `0xD4200000` |
-| `BRK #1` | `0xD4200001` |
-| `BRK #0x7` | `0xD4200007` |
-| `BRK #0x1234` | `0xD4201234` |
+| `BRK #1` | `0xD4200020` |
+| `BRK #0x7` | `0xD42000E0` |
+| `BRK #0x1234` | `0xD4224680` |
+
+> **注意**: imm16 编码在 bits [20:5]，所以实际编码为 `0xD4200000 | (imm16 << 5)`，而非简单拼接。
 
 ### 4.1.2 wxshadow 中的 BRK 定义
 
@@ -54,7 +56,8 @@ BRK #imm16 编码细节:
   bits [20:5]:  imm16 (16位立即数)
   bits [4:0]:   00000
 
-所以实际计算: 0xD4200000 | (imm16 << 5)
+实际计算: 0xD4200000 | (imm16 << 5)
+例如: BRK #7 → 0xD4200000 | (7 << 5) = 0xD42000E0
 ```
 
 ### 4.1.3 BRK 执行行为
@@ -85,7 +88,7 @@ ESR_EL1 (Exception Syndrome Register) 记录异常的详细信息：
 ```
 ESR_EL1:
 ┌────────────────────────────────────────────────────────┐
-│ 63   36 │ 35  32 │ 31   26 │ 25 │ 24              0  │
+│ 63   37 │ 36  32 │ 31   26 │ 25 │ 24              0  │
 ├────────────────────────────────────────────────────────┤
 │  RES0   │  ISS2  │   EC    │ IL │       ISS         │
 └────────────────────────────────────────────────────────┘
@@ -93,6 +96,7 @@ ESR_EL1:
 EC (Exception Class): bits [31:26]
 IL (Instruction Length): bit [25], 1=32-bit instruction
 ISS (Instruction Specific Syndrome): bits [24:0]
+ISS2 (ISS extension): bits [36:32], 部分异常类型使用
 ```
 
 ### 4.2.2 关键 EC 值
@@ -106,6 +110,8 @@ ISS (Instruction Specific Syndrome): bits [24:0]
 | `0x21` | Instruction Abort from same EL |
 | `0x24` | Data Abort from lower EL (用户态缺页) |
 | `0x25` | Data Abort from same EL |
+| `0x32` | Software Step from lower EL (单步调试) |
+| `0x33` | Software Step from same EL |
 | `0x3C` | BRK instruction (软件断点) |
 
 ### 4.2.3 BRK 的 ISS 格式
@@ -304,7 +310,7 @@ int wxshadow_brk_handler(struct pt_regs *regs, unsigned int esr)
 
 ```
 异常类型: Software Step exception
-ESR_EL1.EC = 0x22 (Software Step from lower EL)
+ESR_EL1.EC = 0x32 (Software Step from lower EL)
 ```
 
 ### 4.5.2 wxshadow 的 Step Handler

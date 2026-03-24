@@ -33,16 +33,18 @@ ISS (Instruction Specific Syndrome): bits [24:0]
 ### 15.1.3 ISS 字段 (Data Abort)
 
 ```
-ISS for Data Abort:
-┌─────────────────────────────────────────────────────────────┐
-│ 24   │ 23  22 │ 21  20 │ 19  14 │ 13  12 │ 11  │ 10   │ 9-0 │
-├─────────────────────────────────────────────────────────────┤
-│ ISV  │  RES0  │  AR    │  FNV   │  RES0  │ FnV │ WnR  │ FSC │
-└─────────────────────────────────────────────────────────────┘
+ISS for Data Abort (EC=0x24/0x25):
+┌────────────────────────────────────────────────────────────────┐
+│ 24  │ 23:22│ 21 │ 20:16│ 15 │ 14 │ 13 │12:11│ 10 │ 9│ 8│ 7│ 6│ 5:0│
+├────────────────────────────────────────────────────────────────┤
+│ ISV │ SAS  │SSE │ SRT  │ SF │ AR │VNCR│ SET │FnV │EA│CM│S1│Wn│DFSC│
+└────────────────────────────────────────────────────────────────┘
 
-ISV (Valid): bit [24] - ISS 有效
+ISV (Valid): bit [24] - ISS 有效 (SAS/SSE/SRT/SF/AR 字段仅在 ISV=1 时有效)
+CM (Cache Maintenance): bit [8] - 缓存维护操作
+S1PTW (Stage 1 PTW): bit [7] - 在 Stage 1 页表遍历时触发
 WnR (Write not Read): bit [6] - 写操作
-FSC (Fault Status Code): bits [5:0] - 错误类型
+DFSC (Data Fault Status Code): bits [5:0] - 错误类型
 ```
 
 ### 15.1.4 FSC 编码

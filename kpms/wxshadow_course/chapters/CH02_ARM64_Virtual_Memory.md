@@ -52,12 +52,14 @@ TCR_EL1 (Translation Control Register) 控制地址翻译行为：
 | 字段 | 位 | 描述 |
 |------|-----|------|
 | **T0SZ** | [5:0] | TTBR0 区域大小 (64-T0SZ = VA 位数) |
-| **T1SZ** | [11:6] | TTBR1 区域大小 |
+| **T1SZ** | [21:16] | TTBR1 区域大小 |
 | **TG0** | [15:14] | TTBR0 页粒度 (0=4KB, 1=64KB, 2=16KB) |
-| **TG1** | [31:30] | TTBR1 页粒度 |
-| **SH0/SH1** | [29:28], [13:12] | 共享属性 |
+| **TG1** | [31:30] | TTBR1 页粒度 (1=16KB, 2=4KB, 3=64KB) |
+| **SH0/SH1** | [13:12], [29:28] | 共享属性 |
 | **ORGN0/IRGN0** | [11:10], [9:8] | 缓存属性 |
 | **IPS** | [34:32] | 中间物理地址大小 |
+
+> **注意**: TG0 和 TG1 的编码值含义不同。TG0: 0=4KB, 1=64KB, 2=16KB; TG1: 1=16KB, 2=4KB, 3=64KB。参见 [ARM TCR_EL1 文档](https://developer.arm.com/documentation/ddi0601/latest/AArch64-Registers/TCR-EL1--Translation-Control-Register--EL1-)。
 
 ### 2.2.2 wxshadow 中的 TCR_EL1 读取
 
