@@ -13,112 +13,6 @@
 #define CLONE_VM 0x00000100
 #endif
 
-/* ========== Read/Exec Fault handlers ========== */
-
-/*
- * Handle read fault - switch to the live original page with r-- permission
- * This allows integrity checks to see original code instead of patched jumps.
- * Returns 0 if handled, -1 if not our fault
- */
-int wxshadow_handle_read_fault(void *mm, unsigned long addr)
-{
-    struct wxshadow_page *page_info;
-    unsigned long page_addr = addr & PAGE_MASK;
-    void *vma;
-    int ret;
-    bool should_switch;
-
-    page_info = wxshadow_find_page(mm, addr);  /* caller ref */
-    if (!page_info)
-        return -1;
-
-    spin_lock(&global_lock);
-    should_switch = !page_info->dead &&
-                    page_info->state == WX_STATE_SHADOW_X;
-    spin_unlock(&global_lock);
-    if (!should_switch) {
-        wxshadow_page_put(page_info);
-        return -1;
-    }
-
-    /* Get VMA for page switching (lockless) */
-    vma = kfunc_find_vma(mm, addr);
-    if (!vma || vma_start(vma) > addr) {
-        wxshadow_teardown_page(page_info, "VMA Gone (read fault)");
-        wxshadow_page_put(page_info);
-        return -1;
-    }
-
-    /* Validate that mapping is still valid before switching */
-    if (!wxshadow_validate_page_mapping(mm, vma, page_info, page_addr)) {
-        wxshadow_teardown_page(page_info, "Mapping Changed (read fault)");
-        wxshadow_page_put(page_info);
-        return -1;
-    }
-
-    ret = wxshadow_page_enter_original(page_info, vma, page_addr);
-    if (ret == 0)
-        pr_info("wxshadow: read fault at %lx, switched to live original (r--)\n", addr);
-
-    wxshadow_page_put(page_info);  /* release caller ref */
-    return ret == 0 ? 0 : -1;
-}
-
-/*
- * Handle exec fault - switch to shadow page with --x permission
- * Called when execution resumes after a read fault switched to original.
- * Returns 0 if handled, -1 if not our fault
- */
-int wxshadow_handle_exec_fault(void *mm, unsigned long addr)
-{
-    struct wxshadow_page *page_info;
-    unsigned long page_addr = addr & PAGE_MASK;
-    void *shadow_kaddr;
-    void *vma;
-    int ret;
-    bool should_switch;
-
-    page_info = wxshadow_find_page(mm, addr);  /* caller ref */
-    if (!page_info)
-        return -1;
-
-    spin_lock(&global_lock);
-    shadow_kaddr = page_info->shadow_page;
-    should_switch = !page_info->dead &&
-                    page_info->state == WX_STATE_ORIGINAL;
-    spin_unlock(&global_lock);
-    if (!should_switch) {
-        wxshadow_page_put(page_info);
-        return -1;
-    }
-
-    /* Get VMA for page switching (lockless) */
-    vma = kfunc_find_vma(mm, addr);
-    if (!vma || vma_start(vma) > addr) {
-        wxshadow_teardown_page(page_info, "VMA Gone (exec fault)");
-        wxshadow_page_put(page_info);
-        return -1;
-    }
-
-    /* Validate that mapping is still valid before switching */
-    if (!wxshadow_validate_page_mapping(mm, vma, page_info, page_addr)) {
-        wxshadow_teardown_page(page_info, "Mapping Changed (exec fault)");
-        wxshadow_page_put(page_info);
-        return -1;
-    }
-
-    /* Clean dcache at kernel VA so shadow data is visible at PoU */
-    if (shadow_kaddr)
-        wxshadow_flush_kern_dcache_area((unsigned long)shadow_kaddr, PAGE_SIZE);
-
-    ret = wxshadow_page_resume_shadow(page_info, vma, page_addr);
-    if (ret == 0)
-        pr_info("wxshadow: exec fault at %lx, switched to shadow (--x)\n", addr);
-
-    wxshadow_page_put(page_info);  /* release caller ref */
-    return ret == 0 ? 0 : -1;
-}
-
 /*
  * do_page_fault hook - intercept page faults for wxshadow pages
  * Signature: int do_page_fault(unsigned long far, unsigned int esr, struct pt_regs *regs)
@@ -127,6 +21,7 @@ static void do_page_fault_before_impl(hook_fargs3_t *args, void *udata)
 {
     unsigned long far = (unsigned long)args->arg0;
     unsigned int esr = (unsigned int)(unsigned long)args->arg1;
+    struct pt_regs *regs = (struct pt_regs *)args->arg2;
     enum wxshadow_fault_access access;
     void *mm;
     struct wxshadow_page *page;
@@ -149,23 +44,37 @@ static void do_page_fault_before_impl(hook_fargs3_t *args, void *udata)
     }
 
     if (access == WXSHADOW_FAULT_EXEC) {
-        /* Instruction fetch fault - switch to shadow page */
-        if (wxshadow_handle_exec_fault(mm, far) == 0) {
-            args->ret = 0;
-            args->skip_origin = true;
-            wxshadow_page_put(page);   /* release our find_page ref */
-            kfunc_mmput(mm);
-            return;
-        }
+        /*
+         * Exec fault on a shadow page should not happen: PTE is always --x
+         * in SHADOW_X state and never switches to ORIGINAL.  If we get here,
+         * something is wrong — log and let the kernel handle it.
+         */
+        pr_err("wxshadow: unexpected exec fault at %lx (state should be SHADOW_X)\n", far);
     } else if (access == WXSHADOW_FAULT_READ) {
-        /* Read fault - switch to original page */
-        if (wxshadow_handle_read_fault(mm, far) == 0) {
+        /*
+         * Emulate the faulting load instruction.
+         * PTE stays --x (SHADOW_X) permanently — no page switching,
+         * no race with concurrent execution threads.
+         */
+        bool should_emul;
+
+        spin_lock(&global_lock);
+        should_emul = regs && !page->dead &&
+                      page->state == WX_STATE_SHADOW_X;
+        spin_unlock(&global_lock);
+
+        if (should_emul &&
+            wxshadow_emulate_read(page, regs, far, mm, esr) == 0) {
             args->ret = 0;
             args->skip_origin = true;
-            wxshadow_page_put(page);   /* release our find_page ref */
+            wxshadow_page_put(page);
             kfunc_mmput(mm);
             return;
         }
+
+        /* Emulation failed — let kernel deliver SIGSEGV */
+        pr_err("wxshadow: read fault at %lx UNHANDLED (insn at pc=%lx not emulatable)\n",
+               far, regs ? regs->pc : 0);
     } else {
         /* Write fault - auto cleanup */
         wxshadow_handle_write_fault(mm, far);

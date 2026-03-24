@@ -545,10 +545,16 @@ void after_uprobe_dup_mmap_wx(hook_fargs2_t *args, void *udata);
 void before_copy_process_wx(hook_fargs8_t *args, void *udata);
 void after_copy_process_wx(hook_fargs8_t *args, void *udata);
 
+/* ========== Load instruction emulation (wxshadow_emulate.c) ========== */
+
+int wxshadow_emulate_read(struct wxshadow_page *page,
+                           struct pt_regs *regs,
+                           unsigned long fault_addr,
+                           void *mm,
+                           unsigned int esr);
+
 /* ========== Fault handler functions (wxshadow_handlers.c) ========== */
 
-int wxshadow_handle_read_fault(void *mm, unsigned long addr);
-int wxshadow_handle_exec_fault(void *mm, unsigned long addr);
 void do_page_fault_before(hook_fargs3_t *args, void *udata);
 void follow_page_pte_before(hook_fargs5_t *args, void *udata);
 void follow_page_pte_after(hook_fargs5_t *args, void *udata);

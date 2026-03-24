@@ -55,6 +55,7 @@ function(add_kpm_module MODULE_NAME)
 
     # 设置编译选项
     target_compile_options(${MODULE_NAME}_obj PRIVATE
+        -pipe
         -Os
         -fno-stack-protector
         -fno-builtin

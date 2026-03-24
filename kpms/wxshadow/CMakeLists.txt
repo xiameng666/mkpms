@@ -2,6 +2,7 @@ add_kpm_module(wxshadow
     wxshadow.c
     wxshadow_pgtable.c
     wxshadow_handlers.c
+    wxshadow_emulate.c
     wxshadow_bp.c
     wxshadow_scan.c
 )

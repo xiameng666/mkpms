@@ -140,19 +140,32 @@ static inline bool is_kva(unsigned long addr) { return (addr >> 48) == 0xffff; }
 | `kpms/wxshadow/wxshadow_scan.c` | 偏移量扫描 |
 | `kpms/wxshadow/wxshadow_internal.h` | 内部接口 |
 | `kpms/wxshadow/wxshadow_handlers.c` | Fault/fork/GUP handler |
+| `kpms/wxshadow/wxshadow_emulate.c` | ARM64 load 指令模拟 (读隐藏) |
 
 ### 架构概述
 
 通过 shadow 页面技术在用户进程代码段设置隐藏跳转 patch：
 - **Shadow 页**: 复制原始代码页，写入跳转序列(MOVZ/MOVK/BR)，设置 `--x` 权限
-- **隐藏效果**: 进程读取时看到原始代码（切换到 `r--` 原始页），执行时走跳转
+- **隐藏效果**: 进程读取时通过指令模拟返回原始内容，PTE 保持 `--x` 不切换
 - **零内核开销**: CPU 直接在用户态跳转到 handler，无需 BRK 异常和单步
 
-**页面状态:** `NONE → SHADOW_X(--x) ↔ ORIGINAL(r--), DORMANT`
+**读隐藏 - 指令模拟 (主路径):**
+当用户态对 `--x` shadow 页执行数据读取 (LDR/LDP 等) 时:
+1. data abort → do_page_fault hook
+2. 解码 pt_regs->pc 处的 load 指令 (通过 PTE walk 读取)
+3. 从 original 页的内核 VA 读取数据
+4. 写入 pt_regs 目标寄存器，PC += 4
+5. PTE 始终保持 `--x`，无 SHADOW_X ↔ ORIGINAL 状态振荡
+
+**支持的指令:** LDR/LDRB/LDRH/LDRSB/LDRSH/LDRSW (unsigned imm, pre/post-index, register offset), LDR literal, LDP/LDNP/LDPSW, LDAR, DC (cache maintenance → skip)
+
+**Fallback:** 不支持的指令 (SIMD/FP loads 等) 回退到旧的 PTE 切换方式
+
+**页面状态:** `NONE → SHADOW_X(--x), DORMANT` (ORIGINAL 状态仅在 fallback 时出现)
 
 **实现方式:**
 - 用户接口: Hook `prctl` 系统调用 (当前进程 mm, 无 pid 参数)
-- 页面 fault: Hook `do_page_fault` (CRC 读取隐藏)
+- 读隐藏: Hook `do_page_fault` → 指令模拟 (主) / PTE 切换 (fallback)
 - GUP 隐藏: Hook `follow_page_pte` (/proc/pid/mem, ptrace)
 - Fork 保护: Hook `dup_mmap` / `uprobe_dup_mmap`
 - 进程退出: Hook `exit_mmap`

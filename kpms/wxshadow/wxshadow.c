@@ -16,7 +16,7 @@
 #define __NR_prctl 167
 #endif
 
-KPM_NAME("wxshadow");
+KPM_NAME("xmshadow");
 KPM_VERSION("1.0.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("wxshadow");
